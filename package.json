@@ -17,14 +17,13 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:server": "vitest run --config vitest.server.config.ts",
-    "db:reset:dev": "psql \"$DATABASE_URL\" -f db/schema.sql -f db/migrations/001_segmented_courses.sql -f db/migrations/002_cert_columns.sql -f db/migrations/003_cert_jobs.sql -f db/migrations/004_oauth_state_payload.sql -f db/migrations/005_segment_progress.sql",
+    "db:reset:dev": "psql \"$DATABASE_URL\" -f db/schema.sql -f db/migrations/001_segmented_courses.sql -f db/migrations/002_cert_columns.sql -f db/migrations/003_cert_jobs.sql -f db/migrations/004_oauth_state_payload.sql -f db/migrations/005_segment_progress.sql -f db/migrations/006_exam_attempts.sql",
     "backfill:certs": "tsx --env-file=.env.local scripts/backfill-certs.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1048.0",
     "@aws-sdk/s3-request-presigner": "^3.1048.0",
     "@emailjs/browser": "^4.4.1",
-    "@google/genai": "^1.51.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/canvas-confetti": "^1.9.0",
     "@types/express": "^5.0.6",

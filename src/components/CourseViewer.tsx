@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { listCourses, listSegmentedCourses } from '../api';
+import { listCourses, listSegmentedCourses, fetchDeepDive } from '../api';
 import { PlayCircle, FileText, Sparkles, Loader2, X, Cpu, Zap, BarChart3, ShieldCheck, ShoppingCart, LayoutGrid, ArrowUpRight, ArrowUpLeft, ArrowLeft, ArrowRight } from 'lucide-react';
-import { GoogleGenAI } from '@google/genai';
 import { motion, AnimatePresence } from 'motion/react';
 
 const tornixHighlights = [
@@ -151,19 +150,8 @@ export const CourseViewer: React.FC<CourseViewerProps> = ({ lang, onClose, onOpe
     setIsAiLoading(true);
     setAiResponse(null);
     try {
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-        
-        const prompt = lang === 'ar' 
-            ? `أنت مساعد تعليمي ذكي في منصة Tornix. بناءً على عنوان الفصل "${chapterTitle}" وملخصه "${chapterSummary}"، قدم شرحاً مفصلاً وعميقاً للمتدرب يشرح المفاهيم الأساسية، أمثلة عملية، ونصيحة ذهبية للنجاح في هذا الجزء. اجعل الرد منسقاً وسهل القراءة.`
-            : `You are a smart educational assistant at Tornix Platform. Based on the chapter title "${chapterTitle}" and summary "${chapterSummary}", provide a detailed and deep explanation for the trainee. Include core concepts, practical examples, and a pro-tip for success in this module. Format the response nicely for readability.`;
-
-        const response = await ai.models.generateContent({
-            model: "gemini-3-flash-preview",
-            contents: {
-                parts: [{ text: prompt }]
-            }
-        });
-        setAiResponse(response.text);
+        const { text } = await fetchDeepDive({ chapterTitle, chapterSummary, lang });
+        setAiResponse(text);
     } catch (err) {
         console.error("AI Error", err);
         setAiResponse(lang === 'ar' ? "عذراً، حدث خطأ أثناء الاتصال بالذكاء الاصطناعي." : "Sorry, an error occurred while connecting to AI.");

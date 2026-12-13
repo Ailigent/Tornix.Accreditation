@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware.js';
+import { requireAuth, requireAdmin } from '../middleware.js';
 import type { Db } from '../db.js';
 
 const COLUMNS = `id::int AS id, user_id, user_email, user_name, user_photo, score, integrity_score,
@@ -20,7 +20,10 @@ export function assessmentsRouter(ctx: { db: Db }) {
     res.json(rows);
   });
 
-  r.post('/api/assessments', requireAuth, async (req, res) => {
+  // Legacy direct insert. Scores used to be computed in the browser and POSTed
+  // as-is (forgeable), so it is admin-only now; candidates go through
+  // /api/attempts where the server grades.
+  r.post('/api/assessments', requireAuth, requireAdmin, async (req, res) => {
     const b = req.body ?? {};
     if (typeof b.score !== 'number') return res.status(400).json({ error: 'score required' });
     if (!b.status) return res.status(400).json({ error: 'status required' });

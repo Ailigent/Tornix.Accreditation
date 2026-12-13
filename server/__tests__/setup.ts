@@ -34,4 +34,5 @@ beforeAll(() => {
   // EC2-compatible segment_progress table (migration 001 used uuid/Supabase RLS
   // which fail on EC2; this migration creates the table with bigint user_id).
   testSqlFile('db/migrations/005_segment_progress.sql');
+  testSqlFile('db/migrations/006_exam_attempts.sql');
 });

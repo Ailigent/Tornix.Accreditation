@@ -38,9 +38,20 @@ describe('routes/assessments', () => {
     expect(r.body).toHaveLength(2);
   });
 
-  it('POST /api/assessments inserts row and enqueues cert job for passing score', async () => {
+  it('POST /api/assessments is admin-only (scores from the browser are not trusted)', async () => {
     const app = buildApp({ poolOverride: pool });
     const t = await jwt({ id: 2, email: 'k@example.com' });
+    const r = await request(app).post('/api/assessments')
+      .set('Authorization', `Bearer ${t}`)
+      .send({ score: 100, integrity_score: 100, status: 'Passed', answers: [] });
+    expect(r.status).toBe(403);
+    const { rows } = await pool.query(`SELECT count(*)::int AS n FROM assessments`);
+    expect(rows[0].n).toBe(2);
+  });
+
+  it('POST /api/assessments (admin) inserts row and enqueues cert job for passing score', async () => {
+    const app = buildApp({ poolOverride: pool });
+    const t = await jwt({ id: 1, email: 'admin@x', isAdmin: true });
     const r = await request(app).post('/api/assessments')
       .set('Authorization', `Bearer ${t}`)
       .send({
@@ -49,7 +60,7 @@ describe('routes/assessments', () => {
       });
     expect(r.status).toBe(200);
     expect(Number(r.body.score)).toBe(75);
-    expect(r.body.user_email).toBe('k@example.com');
+    expect(r.body.user_email).toBe('admin@x');
 
     const { rows } = await pool.query(`SELECT assessment_id, status FROM cert_jobs`);
     expect(rows).toHaveLength(1);
@@ -58,7 +69,7 @@ describe('routes/assessments', () => {
 
   it('POST /api/assessments does NOT enqueue cert job for failing score', async () => {
     const app = buildApp({ poolOverride: pool });
-    const t = await jwt({ id: 2, email: 'k@example.com' });
+    const t = await jwt({ id: 1, email: 'admin@x', isAdmin: true });
     await request(app).post('/api/assessments')
       .set('Authorization', `Bearer ${t}`)
       .send({ score: 40, integrity_score: 80, status: 'Failed', answers: [], questions_count: 20, user_name: 'K' });
@@ -69,11 +80,11 @@ describe('routes/assessments', () => {
 
   it('POST /api/assessments derives email from JWT (ignores any client-supplied email)', async () => {
     const app = buildApp({ poolOverride: pool });
-    const t = await jwt({ id: 2, email: 'k@example.com' });
+    const t = await jwt({ id: 1, email: 'admin@x', isAdmin: true });
     const r = await request(app).post('/api/assessments')
       .set('Authorization', `Bearer ${t}`)
       .send({ score: 70, integrity_score: 80, status: 'Passed', answers: [], questions_count: 20,
               user_email: 'attacker@evil.com' });
-    expect(r.body.user_email).toBe('k@example.com');
+    expect(r.body.user_email).toBe('admin@x');
   });
 });

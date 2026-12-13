@@ -35,8 +35,11 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
-import { generateQuizQuestions, GeneratedQuestion } from './services/geminiService';
-import { fetchBranding, submitAssessment, loginWithGoogle, logout, fetchCertStatus, waitForCertificate, downloadCertFile, type CertStatus } from './api';
+import {
+  fetchBranding, loginWithGoogle, fetchCertStatus, waitForCertificate, downloadCertFile, type CertStatus,
+  startAttempt, answerAttempt, finishAttempt, adminPassAttempt, sendAttemptEvents,
+  type ExamQuestion, type AttemptResult, type AnswerResult, type ReviewItem, type IntegrityEvent, type ApiError,
+} from './api';
 import { useSession } from './useSession';
 import { 
   Radar, 
@@ -55,299 +58,10 @@ import {
 } from 'recharts';
 import emailjs from '@emailjs/browser';
 
-import { GoogleGenAI } from '@google/genai';
-
 // --- Types ---
-interface Question {
-  id: number;
-  type: 'multiple-choice' | 'scenario' | 'evm' | 'visual' | 'management';
-  category: string;
-  question: string;
-  options: string[];
-  correctAnswer: number;
-  explanation: string;
-  visualData?: any;
-}
+// Questions come from the server WITHOUT answers; the server grades.
+type Question = ExamQuestion;
 
-interface UserAnswer {
-  questionId: number;
-  selectedOption: number;
-  isCorrect: boolean;
-  timeSpent: number;
-  category: string;
-}
-
-// --- Dynamic Bank (20 Deep Questions: 25% Theory, 75% Tornix Scenarios) ---
-const FULL_BANK: Question[] = [
-  // --- Category: PM Theory (5 Questions - 25%) ---
-  {
-    id: 1,
-    type: 'multiple-choice',
-    category: 'Global PM Standards',
-    question: "إلى أي مدى تؤثر مرحلة 'التخطيط' على المسار الحرج للمشروع، وما هو الإجراء الأهم عند اكتشاف تعارض في المخطط الزمني؟",
-    options: ["تجاهل التعارض والتركيز على التنفيذ", "تحليل المسار الحرج (Critical Path) وتقييم أثر الأنشطة المتداخلة", "إلغاء المشروع فوراً", "تغيير مدير المشروع"],
-    correctAnswer: 1,
-    explanation: "تحليل المسار الحرج هو العصب الأساسي في تخطيط الجدولة الزمنية لضمان عدم تأخر التسليم النهائي."
-  },
-  {
-    id: 2,
-    type: 'scenario',
-    category: 'Global PM Standards',
-    question: "عند ظهور خطر مفاجئ ذو أثر تدميري ولكن احتمالية حدوثه منخفضة، أي استراتيجية رد فعل تعتبر الأمثل في المعايير العالمية؟",
-    options: [
-      "تجاهل الخطر تماماً",
-      "نقل الخطر (Transfer) عبر التأمين أو طرف ثالث",
-      "إيقاف كافة أعمال الموقع",
-      "القبول السلبي والانتظار"
-    ],
-    correctAnswer: 1,
-    explanation: "نقل الخطر هو استراتيجية فعالة للمخاطر التي لا يمكن للمؤسسة تحمل أثرها المالي أو التشغيلي."
-  },
-  {
-    id: 3,
-    type: 'multiple-choice',
-    category: 'Global PM Standards',
-    question: "ما هو الهدف الجوهري من 'Daily Sync' أو الاجتماع اليومي في بيئات العمل الرشيقة؟",
-    options: ["توبيخ الموظفين المتأخرين", "تحديد معوقات العمل (Roadblocks) وضمان اتساق الفريق", "تقديم تقارير مالية مفصلة", "إعادة بناء العقد بالكامل"],
-    correctAnswer: 1,
-    explanation: "الاجتماع اليومي يركز على التدفق والمزامنة وليس على التقارير الرسمية الطويلة."
-  },
-  {
-    id: 4,
-    type: 'scenario',
-    category: 'Global PM Standards',
-    question: "ظهر أن نطاق المشروع (Scope) بدأ يتوسع بطلبات جانبية صغيرة من العميل دون ميزانية إضافية. كيف تعالج هذا الموقف؟",
-    options: [
-      "الموافقة لإرضاء العميل",
-      "تفعيل إجراءات طلب التغيير (Change Request) وتقييم الأثر",
-      "رفض التحدث مع العميل",
-      "العمل لساعات إضافية مجانية"
-    ],
-    correctAnswer: 1,
-    explanation: "إدارة نطاق العمل تتطلب توثيقاً رسمياً لأي تعديل لتجنب استنزاف الموارد."
-  },
-  {
-    id: 5,
-    type: 'multiple-choice',
-    category: 'Global PM Standards',
-    question: "في مصفوفة RACI، ما الفرق بين الـ Responsible والـ Accountable؟",
-    options: ["لا يوجد فرق بينهما", "الـ Accountable هو الذي يوقع على القرار النهائي ويتحمل المساءلة، بينما الـ Responsible هو المنفذ الفعلي", "الـ Responsible هو المدير دائماً", "الـ Accountable شخص لا علاقة له بالعمل"],
-    correctAnswer: 1,
-    explanation: "المساءلة (Accountability) تكون لشخص واحد فقط لضمان الحوكمة، بينما التنفيذ (Responsibility) يمكن أن يوزع."
-  },
-
-  // --- Category: Tornix Core (15 Questions - 75%) - Derived from Video Content ---
-  {
-    id: 6,
-    type: 'scenario',
-    category: 'Tornix Intelligence',
-    question: "بناءً على وثائق منصة تورنكس (Tornix)، كم عدد الوكلاء الذكيين (AI Agents) المدمجين في المنصة لخدمة المهام المختلفة؟",
-    options: [
-      "وكيل واحد فقط",
-      "6 وكلاء ذكاء اصطناعي (مثل Cost Estimator, Safety Officer)",
-      "10 وكلاء",
-      "المنصة لا تستخدم الوكلاء المستقلين"
-    ],
-    correctAnswer: 1,
-    explanation: "تعتمد تورنكس على 6 وكلاء متخصصين متعددي المهام كجزء أساسي من محركها المبني على الذكاء الاصطناعي."
-  },
-  {
-    id: 7,
-    type: 'management',
-    category: 'Tornix Flows',
-    question: "تشير البيانات الرسمية لمنصة Tornix إلى قدرتها على استخراج الكميات (BOQ) بدقة عالية. ما هي نسبة الدقة التي تدعمها المنصة؟",
-    options: [
-      "دقة تتراوح بين 50% - 60%",
-      "دقة استخراج تتجاوز 95% بدعم مزدوج (عربي/إنجليزي)",
-      "دقة 100% بدون أي حاجة للتدقيق",
-      "لا تدعم استخراج الكميات"
-    ],
-    correctAnswer: 1,
-    explanation: "ميزة استخراج الـ BOQ تعتمد على محركات الـ AI للوصول إلى دقة تزيد عن 95% دعماً للغتين."
-  },
-  {
-    id: 8,
-    type: 'visual',
-    category: 'Tornix GIS',
-    question: "في شاشة الـ GIS داخل فيديو تورنكس، ما الذي يظهره 'التحليل المكاني لجريان المياه' (Spatial Flood Analysis)؟",
-    options: [
-      "كمية استهلاك الموظفين للمياه",
-      "توقع حركة السيول والمناطق المهددة داخل نطاق المشروع عبر خريطة حرارية",
-      "تحديد أماكن خزانات المياه الأرضية فقط",
-      "رسم حدود الغرف داخل المشروع"
-    ],
-    correctAnswer: 1,
-    explanation: "التكامل المكاني في تورنكس يسمح للمديرين بالتنبؤ بالمخاطر الطبيعية وتجنب الكوارث الميدانية."
-  },
-  {
-    id: 9,
-    type: 'scenario',
-    category: 'Tornix Execution',
-    question: "كيف يتم التحقق من الانجاز الميداني لإصدار المستخلصات المالية في تورنكس؟",
-    options: [
-      "بناءً على كلام المقاول فقط",
-      "عن طريق ربط الوثائق المرفوعة (Nodes) بصور الموقع الموثقة جغرافياً (Geo-tagged photos)",
-      "عن طريق قرعة عشوائية",
-      "بالانتظار حتى نهاية العام المالي"
-    ],
-    correctAnswer: 1,
-    explanation: "تورنكس يربط بين البيانات المالية والواقع الجغرافي لضمان دقة الصرف والشفافية."
-  },
-  {
-    id: 10,
-    type: 'multiple-choice',
-    category: 'Tornix PMO',
-    question: "في مركز قيادة الاستراتيجية (Strategy Hub) لـ Tornix، ما هي العناصر الأربعة الرئيسية التي تربطها لوحة التحكم؟",
-    options: [
-      "بطاقة الأداء المتوازن (BSC)، OKRs، مؤشرات الأداء (KPIs)، والتوصيات الذكية (AI Recommendations)",
-      "المستندات، المهام، البريد، والتقويم",
-      "الخرائط الجغرافية 2D فقط",
-      "الاستيراد والتصدير لملفات P6"
-    ],
-    correctAnswer: 0,
-    explanation: "مركز الاستراتيجية يعتبر نقطة الترابط بين أهداف المنظمة التشغيلية وتوصيات الذكاء الاصطناعي."
-  },
-  {
-    id: 11,
-    type: 'scenario',
-    category: 'Tornix Intelligence',
-    question: "ظهر في الفيديو محرك 'Sentiment Analysis' في شاشة المحادثات والاجتماعات. ما فائدته لمدير المشروع؟",
-    options: [
-      "معرفة ألوان ملابس المشاركين",
-      "كشف نبرة التوتر أو الرضا في الفريق والموردين للتنبؤ بنزاعات محتملة",
-      "تغيير خلفية الشاشة تلقائياً",
-      "حساب عدد الكلمات في الاجتماع"
-    ],
-    correctAnswer: 1,
-    explanation: "تحليل المشاعر يوفر بعداً بشرياً رقمياً يساعد في إدارة العلاقات وحل المشكلات قبل تفاقمها."
-  },
-  {
-    id: 12,
-    type: 'management',
-    category: 'Tornix Hub',
-    question: "ما هي الميزة التي تسمح لـ Tornix بالتعامل مع المشاريع العملاقة (مثل 20 ألف نشاط)؟",
-    options: [
-      "تقسيم المهام على ملفات Word",
-      "الاستيراد المباشر لملفات Primavera (XER) ومعالجتها بمحرك Gantt فائق السرعة",
-      "حذف نصف الأنشطة تلقائياً",
-      "المنصة لا تدعم أكثر من 100 نشاط"
-    ],
-    correctAnswer: 1,
-    explanation: "تورنكس يمتلك محركاً قوياً يتكامل مع P6 لدعم أضخم مشاريع البنية التحتية."
-  },
-  {
-    id: 13,
-    type: 'scenario',
-    category: 'Tornix Flows',
-    question: "ما هي المراحل الثلاث الأساسية لتدفق المشتريات (Procurement Flow) التي ظهرت في رسم الـ Workflow؟",
-    options: [
-      "PR -> Approvals -> PO",
-      "Call -> Meeting -> Email",
-      "Login -> Logout -> Delete",
-      "Buy -> Sell -> Return"
-    ],
-    correctAnswer: 0,
-    explanation: "يبدأ المسار بطلب الشراء (PR) ثم المرور بالاعتمادات (Approvals) وينتهي بأمر الشراء (PO)."
-  },
-  {
-    id: 14,
-    type: 'management',
-    category: 'Tornix Intel',
-    question: "قامت منصة تورنكس بتقليل تأخيرات المشاريع بنسبة تصل إلى 40%. ما هي التقنيات الأساسية التي تعتمد عليها لتحقيق ذلك؟",
-    options: [
-      "التخلي عن التخطيط والبدء الفوري",
-      "محاكاة مونت كارلو (Monte Carlo) وجدولة الذكاء الاصطناعي لتوقع ومنع الاختناقات الزمنية",
-      "إجبار الفريق على العمل نهاية الأسبوع",
-      "تعديل العقد لزيادة المدة الزمنية"
-    ],
-    correctAnswer: 1,
-    explanation: "التنبؤ المبكر بالاختناقات عبر نماذج احصائية يحد من تأخير المشاريع بشكل جوهري."
-  },
-  {
-    id: 15,
-    type: 'visual',
-    category: 'Tornix Intelligence',
-    question: "كيف يتم تلخيص الاجتماعات المسجلة داخل Tornix؟",
-    options: [
-      "يجب على المدير كتابة التلخيص يدوياً",
-      "يقوم الوكيل الذكي (AI Agent) بتوليد محضر اجتماع (Meeting Minutes) آلياً يتضمن القرارات والمهام",
-      "يتم إرسال الفيديو بالبريد فقط",
-      "يتم حذف الاجتماع بعد تسجيله"
-    ],
-    correctAnswer: 1,
-    explanation: "التلخيص الآلي يضمن توثيق كافة القرارات وربطها بمهام قابلة للتنفيذ فوراً."
-  },
-  {
-    id: 16,
-    type: 'scenario',
-    category: 'Tornix Execution',
-    question: "لدى الموظف الذي ترك المشروع 'Nodes' ومهام عالقة. كيف يعالج تورنكس موازنة الموارد؟",
-    options: [
-      "تضيع المهام للأبد",
-      "عبر ميزة الـ 'Dynamic Handover' التي تنقل كافة المسؤوليات للموظف البديل مع الحفاظ على الأرشيف",
-      "يجب إعادة إدخال المهام يدوياً",
-      "تجميد المشروع بالكامل"
-    ],
-    correctAnswer: 1,
-    explanation: "تورنكس يضمن استمرارية الأعمال (Business Continuity) عبر إدارة انتقال الصلاحيات والمهام."
-  },
-  {
-    id: 17,
-    type: 'management',
-    category: 'Tornix Strategy',
-    question: "ما هي الركائز الأربع التي يعتمد عليها 'مؤشر صحة المشروع' (Project Health Score) في تورنكس؟",
-    options: [
-      "الميزانية، الوقت، الجودة، والمخاطر",
-      "الاسم، التاريخ، النوع، والموقع",
-      "الصوت، الصورة، الفيديو، والنص",
-      "الطقس، المسافة، السرعة، والوزن"
-    ],
-    correctAnswer: 0,
-    explanation: "يتم احتساب درجة الصحة عبر تحليل البيانات الحقيقية للجدول والماليات وقوة الحوكمة في المخاطر."
-  },
-  {
-    id: 18,
-    type: 'visual',
-    category: 'Tornix GIS',
-    question: "ما معنى الربط بملفات الـ CAD داخل منصة تورنكس؟",
-    options: [
-      "تحويل المخططات الهندسية لصور فقط",
-      "إمكانية فتح واستعراض ملفات (DXF/DWG) مباشرة داخل المنصة وربطها بالمهام المكانية",
-      "تعديل الألوان في ملفات Excel",
-      "لا تدعم المنصة ملفات CAD"
-    ],
-    correctAnswer: 1,
-    explanation: "تورنكس يدمج التصميم الهندسي مع الإدارة التشغيلية لتقليل الفجوة بين المكتب والميدان."
-  },
-  {
-    id: 19,
-    type: 'scenario',
-    category: 'Tornix Intelligence',
-    question: "في الفيديو، ظهر وكيل 'Weekly Risk Reporter'. ما هو دوره الأبرز؟",
-    options: [
-      "إصدار تقرير أسبوعي بالمخاطر الحرجة التي تتجاوز مستوى تسامح المحدد",
-      "إرسال رسائل تهنئة للموظفين",
-      "تحديد أسعار الوجبات في الكافتيريا",
-      "لا يوجد تقارير أسبوعية للمخاطر"
-    ],
-    correctAnswer: 0,
-    explanation: "التقارير الاستباقية تساعد في اتخاذ قرارات تصحيحية قبل تحول الخطر إلى مشكلة واقعية."
-  },
-  {
-    id: 20,
-    type: 'multiple-choice',
-    category: 'Tornix Hub',
-    question: "أين تذهب كافة المستندات والوثائق التي يتم تداولها في المحادثات أو البريد داخل تورنكس؟",
-    options: [
-      "تختفي بعد أسبوع",
-      "يتم أرشفتها تلقائياً في مدير المستندات المركزي (DMS) وربطها بالمشروع المعني",
-      "يجب تحميلها على جهاز الشخص فقط",
-      "تخزن في ملف واحد غير منظم"
-    ],
-    correctAnswer: 1,
-    explanation: "تورنكس يضمن 'الحقيقة الواحدة' (Single Source of Truth) عبر تنظيم البيانات وترابطها."
-  }
-];
 
 // --- Sub-components for Visual Questions ---
 
@@ -572,7 +286,6 @@ export default function App() {
   const [step, setStep] = useState<'welcome' | 'camera_check' | 'orientation' | 'quiz' | 'result' | 'terminated'>('welcome');
   const [questions, setQuestions] = useState<Question[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [userAnswers, setUserAnswers] = useState<UserAnswer[]>([]);
   const [score, setScore] = useState(0);
   // Server-side certificate flow (Task 8 of plan 2026-05-12)
   const [assessmentId, setAssessmentId] = useState<number | null>(null);
@@ -585,15 +298,18 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
 
-  const [isEssayMode, setIsEssayMode] = useState(false);
   const [essayAnswer, setEssayAnswer] = useState('');
   const [isValidatingEssay, setIsValidatingEssay] = useState(false);
   
   const [integrityScore, setIntegrityScore] = useState(100);
   const [questionStartTime, setQuestionStartTime] = useState(Date.now());
   const [spamWarning, setSpamWarning] = useState<string | null>(null);
-  const [fastAnsweringCount, setFastAnsweringCount] = useState(0);
-  const [essayQuestionsIndices, setEssayQuestionsIndices] = useState<number[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [attemptId, setAttemptId] = useState<number | null>(null);
+  const [result, setResult] = useState<AttemptResult | null>(null);
+  const attemptIdRef = useRef<number | null>(null);
+  const deadlineRef = useRef<number>(0);
+  const finishingRef = useRef(false);
   const [globalTimeLeft, setGlobalTimeLeft] = useState(30 * 60);
   const [agreedToRules, setAgreedToRules] = useState(false);
   const [terminationReason, setTerminationReason] = useState<string | null>(null);
@@ -620,27 +336,28 @@ export default function App() {
       return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const generateSerial = () => {
-    let hash = 0;
-    for (let i = 0; i < userEmail.length; i++) {
-        hash = Math.imul(31, hash) + userEmail.charCodeAt(i) | 0;
-    }
-    return `TCP-26-${Math.abs(hash).toString().substring(0,6).padStart(6, '0')}`;
-  };
-
   useEffect(() => {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
+  // Countdown from the server deadline (corrected for clock skew at start).
   useEffect(() => {
-    let timer: any;
-    if (step === 'quiz' && globalTimeLeft > 0) {
-      timer = setInterval(() => {
-        setGlobalTimeLeft(prev => prev - 1);
-      }, 1000);
-    }
+    if (step !== 'quiz' || !deadlineRef.current) return;
+    const tick = () => setGlobalTimeLeft(Math.max(0, Math.round((deadlineRef.current - Date.now()) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [step, globalTimeLeft]);
+  }, [step]);
+
+  // Integrity events go to the server, which applies the penalties.
+  const reportEvent = useCallback((type: string, detail?: Record<string, unknown>) => {
+    const id = attemptIdRef.current;
+    if (!id) return;
+    const ev: IntegrityEvent = { type, ts: Date.now(), detail };
+    sendAttemptEvents(id, [ev])
+      .then((r) => setIntegrityScore(r.integrityScore))
+      .catch(() => { /* attempt closed or offline: nothing to do */ });
+  }, []);
 
   // ANTI-CHEAT MECHANISMS
   useEffect(() => {
@@ -648,9 +365,9 @@ export default function App() {
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        setIntegrityScore(prev => Math.max(0, prev - 25));
-        setSpamWarning(lang === 'ar' 
-          ? "تحذير: لقد قمت بمغادرة شاشة الاختبار! يُسمح فقط بالرجوع لمنصة تورنكس، ولكن يتم تسجيل المغادرة كإجراء وقائي. تم خصم نقاط." 
+        reportEvent('tab_hidden');
+        setSpamWarning(lang === 'ar'
+          ? "تحذير: لقد قمت بمغادرة شاشة الاختبار! يُسمح فقط بالرجوع لمنصة تورنكس، ولكن يتم تسجيل المغادرة كإجراء وقائي. تم خصم نقاط."
           : "Warning: You left the testing environment! Referencing Tornix platform is allowed, but leaving this tab is logged. Integrity points deducted."
         );
       }
@@ -658,9 +375,9 @@ export default function App() {
 
     const handleCopy = (e: ClipboardEvent) => {
       e.preventDefault();
-      setIntegrityScore(prev => Math.max(0, prev - 10));
-      setSpamWarning(lang === 'ar' 
-        ? "تحذير: يُمنع نسخ الأسئلة. تم خصم نقاط." 
+      reportEvent('copy');
+      setSpamWarning(lang === 'ar'
+        ? "تحذير: يُمنع نسخ الأسئلة. تم خصم نقاط."
         : "Warning: Copying is prohibited. Points deducted."
       );
     };
@@ -678,15 +395,16 @@ export default function App() {
       document.removeEventListener("copy", handleCopy);
       document.removeEventListener("contextmenu", handleContextMenu);
     };
-  }, [step, lang]);
+  }, [step, lang, reportEvent]);
 
   useEffect(() => {
-    if (step === 'quiz' && globalTimeLeft === 0) {
-      finishQuiz(userAnswers);
+    if (step === 'quiz' && deadlineRef.current && globalTimeLeft === 0) {
+      finishQuiz();
     }
-  }, [globalTimeLeft, step]);
+  }, [globalTimeLeft, step]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentQuestion = questions[currentIndex];
+  const isEssayMode = !!currentQuestion?.essay;
 
   const handleRegistrationSubmit = async () => {
     if (!user) {
@@ -697,33 +415,27 @@ export default function App() {
     setStep('camera_check');
   };
 
-  const saveAssessmentToCloud = async (finalScore: number, status: "completed" | "terminated") => {
-    if (user) {
-       try {
-           const condensedAnswers = userAnswers.map(ua => ({
-               questionId: ua.questionId,
-               category: ua.category || '',
-               timeSpent: ua.timeSpent,
-               isCorrect: ua.isCorrect,
-               selectedId: ua.selectedId,
-           }));
+  const apiErrorText = (e: unknown) => {
+    const status = (e as ApiError)?.status;
+    if (status === 429) return lang === 'ar' ? 'عدد محاولات كبير خلال ساعة. حاول لاحقاً.' : 'Too many attempts this hour. Please try later.';
+    return lang === 'ar' ? 'تعذّر الاتصال بالخادم. حاول مرة أخرى.' : 'Could not reach the server. Please try again.';
+  };
 
-           const saved = await submitAssessment({
-               userName: user.name || userName || "Student",
-               userPhoto: userPhoto || undefined,
-               score: finalScore,
-               integrityScore,
-               serialNumber: generateSerial(),
-               status,
-               answers: condensedAnswers,
-               questionsCount: questions.length,
-           });
-           // Capture the new row id so the cert download flow can poll for the
-           // server-rendered PDF/PNG.
-           if (saved?.id) setAssessmentId(saved.id);
-       } catch(err) {
-           console.error("Failed to save assessment", err);
-       }
+  const applyResult = (res: AttemptResult) => {
+    setResult(res);
+    setScore(res.score);
+    setIntegrityScore(res.integrityScore);
+    setAssessmentId(res.assessmentId);
+    setServerCert(null);
+    if (res.status === 'terminated') {
+      setTerminationReason(res.terminationMessage || (lang === 'ar' ? 'تم إنهاء الجلسة.' : 'Session terminated.'));
+      setStep('terminated');
+      return;
+    }
+    setStep('result');
+    if (res.passed && res.integrityScore > 70) {
+      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
+      sendEmailNotification(res.score);
     }
   };
 
@@ -731,95 +443,62 @@ export default function App() {
     if (!agreedToRules) return;
     setIsLoading(true);
     setError(null);
-    
     try {
-      let generated = await generateQuizQuestions(lang);
-      
-      // Shuffle options for allQuestions to avoid "B" bias
-      generated = generated.map(q => {
-        const optionsWithIndex = q.options.map((opt, i) => ({ opt, originalIndex: i }));
-        const shuffledOptions = [...optionsWithIndex].sort(() => Math.random() - 0.5);
-        const newCorrectAnswer = shuffledOptions.findIndex(so => so.originalIndex === q.correctAnswer);
-        return {
-          ...q,
-          options: shuffledOptions.map(so => so.opt),
-          correctAnswer: newCorrectAnswer
-        };
-      });
-
-      setQuestions(generated as any);
-      
-      // Select 4 random questions to be mandatory essay type
-      const indices = Array.from({ length: 20 }, (_, i) => i)
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 4);
-      setEssayQuestionsIndices(indices);
-      
-      startQuizSession();
+      const s = await startAttempt({ lang, userName: userName || user?.name || '', userPhoto });
+      const skew = Date.parse(s.serverNow) - Date.now();
+      deadlineRef.current = Date.parse(s.deadlineAt) - skew;
+      attemptIdRef.current = s.attemptId;
+      finishingRef.current = false;
+      setAttemptId(s.attemptId);
+      setQuestions(s.questions);
+      setCurrentIndex(0);
+      setIntegrityScore(100);
+      setResult(null);
+      setEssayAnswer('');
+      setSpamWarning(null);
+      setGlobalTimeLeft(s.durationSec);
+      setQuestionStartTime(Date.now());
+      setStep('quiz');
     } catch (err) {
-      console.error("Quiz generation failed, using locally cached bank:");
-      let shuffled = [...FULL_BANK].sort(() => 0.5 - Math.random());
-      
-      // Shuffle options to ensure absolutely no bias in index
-      shuffled = shuffled.map(q => {
-         const optionsWithIndex = q.options.map((opt, i) => ({ opt, originalIndex: i }));
-         const shuffledOpts = optionsWithIndex.sort(() => Math.random() - 0.5);
-         const newCorrect = shuffledOpts.findIndex(so => so.originalIndex === q.correctAnswer);
-         return {
-           ...q,
-           options: shuffledOpts.map(so => so.opt),
-           correctAnswer: newCorrect
-         };
-      });
-
-      const selected = shuffled.slice(0, 20);
-      setQuestions(selected as any);
-      
-      const indices = Array.from({ length: 20 }, (_, i) => i)
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 4);
-      setEssayQuestionsIndices(indices);
-      
-      startQuizSession();
+      console.error('Could not start the attempt', err);
+      setError(apiErrorText(err));
     } finally {
       setIsLoading(false);
     }
   };
 
-  const startQuizSession = () => {
-    setGlobalTimeLeft(30 * 60); // 30 minutes
-    setStep('quiz');
-    setQuestionStartTime(Date.now());
-    setFastAnsweringCount(0); // Reset speed counter
-  };
-
-  const finishQuiz = (finalAnswers: UserAnswer[]) => {
-    const finalScore = Math.round((finalAnswers.filter(a => a.isCorrect).length / (questions.length || 20)) * 100);
-    setScore(finalScore);
-    setStep('result');
-    saveAssessmentToCloud(finalScore, 'completed');
-    if (finalScore >= 60 && integrityScore > 70) {
-      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
-      sendEmailNotification(finalScore);
+  const finishQuiz = async () => {
+    const id = attemptIdRef.current;
+    if (!id || finishingRef.current) return;
+    finishingRef.current = true;
+    try {
+      applyResult(await finishAttempt(id));
+    } catch (err) {
+      console.error('Finish failed', err);
+      finishingRef.current = false;
+      setSpamWarning(apiErrorText(err));
     }
   };
 
-  const forceAdminPass = () => {
-     const dummyQ = questions.length > 0 ? questions : FULL_BANK.slice(0, 20);
-     const dummyAnswers: UserAnswer[] = dummyQ.map((q) => ({
-        questionId: q.id,
-        selectedOption: q.correctAnswer,
-        isCorrect: true,
-        timeSpent: 10
-     }));
-     setQuestions(dummyQ as any);
-     setUserAnswers(dummyAnswers);
-     const finalScore = 100;
-     setScore(finalScore);
-     setStep('result');
-     saveAssessmentToCloud(finalScore, 'completed');
-     confetti({ particleCount: 300, spread: 100, origin: { y: 0.6 } });
-     sendEmailNotification(finalScore);
+  const forceAdminPass = async () => {
+    try {
+      let id = step === 'quiz' ? attemptIdRef.current : null;
+      if (!id) {
+        setIsLoading(true);
+        const s = await startAttempt({ lang, userName: userName || user?.name || '', userPhoto });
+        id = s.attemptId;
+        attemptIdRef.current = id;
+        setAttemptId(id);
+        setQuestions(s.questions);
+      }
+      finishingRef.current = true;
+      applyResult(await adminPassAttempt(id));
+    } catch (err) {
+      console.error('Admin pass failed', err);
+      setError(apiErrorText(err));
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const sendEmailNotification = async (s: number) => {
@@ -872,133 +551,94 @@ export default function App() {
     }
   };
 
-  const terminateQuiz = (reason: string) => {
-    setTerminationReason(reason);
-    setStep('terminated');
-    saveAssessmentToCloud(0, 'terminated');
-  };
 
-  const handleAnswer = (optionIndex: number, essayCorrect?: boolean) => {
-    const timeTaken = Date.now() - questionStartTime;
-    const isCorrect = essayCorrect !== undefined ? essayCorrect : optionIndex === currentQuestion?.correctAnswer;
-    
-    const newAnswer: UserAnswer = {
-      questionId: currentQuestion?.id,
-      selectedOption: optionIndex, // -1 for essay
-      isCorrect,
-      timeSpent: timeTaken / 1000,
-      category: currentQuestion?.category
-    };
-
-    const updatedAnswers = [...userAnswers, newAnswer];
-    setUserAnswers(updatedAnswers);
-
-    let newIntegrity = integrityScore;
-    let warning = null;
-    let shouldTerminate = false;
-    let termReason = '';
-    
-    // Repetitive answer pattern check (Moved to 10 for more leniency)
-    if (!isEssayMode && !essayQuestionsIndices.includes(currentIndex) && updatedAnswers.length >= 10) {
-      const lastSeven = updatedAnswers.slice(-7);
-      if (lastSeven.every(a => a.selectedOption === optionIndex && optionIndex !== -1)) {
-        shouldTerminate = true;
-        termReason = lang === 'ar' 
-          ? 'تم إنهاء الجلسة لاكتشاف نمط إجابات متكررة بطريقة آلية. يرجى تجنب التخمين العشوائي.'
-          : 'Session terminated due to repetitive robotic answer patterns. Avoid random guessing.';
-      }
-    }
-
-    if (shouldTerminate) {
-      terminateQuiz(termReason);
+  const afterAnswer = async (r: AnswerResult) => {
+    if (typeof r.integrityScore === 'number') setIntegrityScore(r.integrityScore);
+    if (r.status !== 'in_progress' || r.finished) {
+      await finishQuiz();
       return;
     }
+    setCurrentIndex(r.nextIndex);
+    setQuestionStartTime(Date.now());
+    setEssayAnswer('');
+  };
 
-    if (currentIndex < questions.length - 1) {
-      setCurrentIndex(currentIndex + 1);
-      setQuestionStartTime(Date.now());
-      
-      // If the next question is a mandatory essay, ensure isEssayMode is on
-      if (essayQuestionsIndices.includes(currentIndex + 1)) {
-        setIsEssayMode(true);
-      } else {
-        // Return to selection mode for standard questions
-        setIsEssayMode(false);
-      }
-    } else {
-      finishQuiz(updatedAnswers);
+  const handleAnswerError = async (err: unknown) => {
+    const e = err as ApiError;
+    if (e?.status === 409 && e.data?.error === 'out_of_order' && typeof e.data.currentIndex === 'number') {
+      setCurrentIndex(e.data.currentIndex);
+      return;
+    }
+    if (e?.status === 409 && e.data?.error === 'not_in_progress') {
+      await finishQuiz();
+      return;
+    }
+    setSpamWarning(apiErrorText(err));
+  };
+
+  const handleAnswer = async (optionIndex: number) => {
+    const id = attemptIdRef.current;
+    if (!id || !currentQuestion || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const r = await answerAttempt(id, {
+        index: currentIndex,
+        selectedOption: optionIndex,
+        clientTimeSpentMs: Date.now() - questionStartTime,
+      });
+      await afterAnswer(r);
+    } catch (err) {
+      await handleAnswerError(err);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleEssaySubmit = async () => {
-    if (!essayAnswer.trim() || isValidatingEssay) return;
-    
-    // Dynamic Word Count Validation
+    const id = attemptIdRef.current;
+    if (!id || !currentQuestion || !essayAnswer.trim() || isValidatingEssay) return;
+
     const words = essayAnswer.trim().split(/\s+/).length;
-    const referenceAnswer = currentQuestion.options[currentQuestion.correctAnswer];
-    const refWordCount = referenceAnswer.trim().split(/\s+/).length;
-    
-    // The student should write at least 5 words, or 40% of the reference answer length (capped at 25)
-    // If reference is very short (unlikely now with new prompt), allow short answers.
-    const dynamicMin = refWordCount <= 3 ? 1 : Math.max(5, Math.min(25, Math.floor(refWordCount * 0.5)));
-    
-    if (words < dynamicMin) {
-      setSpamWarning(lang === 'ar' 
-        ? `الإجابة غير كافية! نكتفي بحد أدنى ${dynamicMin} كلمات لشرح الفكرة (أنت كتبت ${words}).` 
-        : `Explanation insufficient! We require at least ${dynamicMin} words to explain the concept (you wrote ${words}).`);
+    const minWords = currentQuestion.essayMinWords;
+    const tooShort = (min: number, got: number) => {
+      setSpamWarning(lang === 'ar'
+        ? `الإجابة غير كافية! نكتفي بحد أدنى ${min} كلمات لشرح الفكرة (أنت كتبت ${got}).`
+        : `Explanation insufficient! We require at least ${min} words to explain the concept (you wrote ${got}).`);
       setTimeout(() => setSpamWarning(null), 4000);
+    };
+    if (words < minWords) {
+      tooShort(minWords, words);
       return;
     }
 
     setIsValidatingEssay(true);
-    
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const prompt = `
-        As a Tornix Professional Assessment Validator, evaluates if the student's explanation demonstrates understanding.
-        
-        Question: ${currentQuestion.question}
-        Reference Solution: ${referenceAnswer}
-        Student's Explanation: "${essayAnswer}"
-        
-        CRITERIA:
-        1. Accuracy: Does it match the technical meaning of the reference?
-        2. Depth: Is it just a rephrasing of the question, or an actual answer?
-        3. Professionalism: Is the terminology used correctly?
-
-        Return exactly "TRUE" if the answer is conceptually correct and sufficiently descriptive. Return "FALSE" if it's too vague, incorrect, or irrelevant.
-      `;
-      
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: { parts: [{ text: prompt }] }
+      const r = await answerAttempt(id, {
+        index: currentIndex,
+        essayText: essayAnswer,
+        clientTimeSpentMs: Date.now() - questionStartTime,
       });
-      
-      const resultText = response.text.toUpperCase();
-      const isCorrect = resultText.includes('TRUE');
-      
-      handleAnswer(-1, isCorrect);
-      setEssayAnswer('');
+      await afterAnswer(r);
     } catch (err) {
-      console.error("Essay validation failed:", err);
-      // Basic fallback: if AI fails, trust the word count check already done
-      handleAnswer(-1, words >= dynamicMin);
-      setEssayAnswer('');
+      const e = err as ApiError;
+      if (e?.status === 422 && e.data?.error === 'essay_too_short') tooShort(e.data.minWords, e.data.words);
+      else await handleAnswerError(err);
     } finally {
       setIsValidatingEssay(false);
     }
   };
 
   const getRadarData = () => {
-    const categories = [...new Set(questions.map(q => q.category))];
+    const review: ReviewItem[] = result?.review ?? [];
+    const categories = [...new Set(review.map(q => q.category))];
     return categories.map(cat => {
-      const catAnsws = userAnswers.filter(a => a.category === cat);
-      const correct = catAnsws.filter(a => a.isCorrect).length;
-      return { 
-        subject: cat, 
-        A: catAnsws.length > 0 ? (correct / catAnsws.length) * 100 : 0, 
+      const catItems = review.filter(a => a.category === cat);
+      const correct = catItems.filter(a => a.isCorrect).length;
+      return {
+        subject: cat,
+        A: catItems.length > 0 ? (correct / catItems.length) * 100 : 0,
         fullMark: 100,
-        wrongCount: catAnsws.length - correct
+        wrongCount: catItems.length - correct
       };
     });
   };
@@ -1006,15 +646,19 @@ export default function App() {
   const resetQuiz = () => {
     setStep('welcome');
     setCurrentIndex(0);
-    setUserAnswers([]);
+    setQuestions([]);
     setScore(0);
     setIntegrityScore(100);
-    setFastAnsweringCount(0);
-    setEssayQuestionsIndices([]);
     setSpamWarning(null);
     setShowReview(false);
-    setIsEssayMode(false);
     setEssayAnswer('');
+    setResult(null);
+    setAttemptId(null);
+    setAssessmentId(null);
+    setServerCert(null);
+    attemptIdRef.current = null;
+    deadlineRef.current = 0;
+    finishingRef.current = false;
   };
 
   const downloadCert = async (format: 'pdf' | 'png') => {
@@ -1187,25 +831,24 @@ export default function App() {
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-label">{isAr ? 'مسار الجلسة' : 'Session map'}</span>
                     <span className="text-[0.75rem] tabular-nums font-semibold" style={{ color: 'var(--text-muted)' }}>
-                      {userAnswers.length}/{questions.length}
+                      {currentIndex}/{questions.length}
                     </span>
                   </div>
                   <div className="progress-track" style={{ height: 3 }}>
-                    <div className="progress-fill" style={{ width: `${(userAnswers.length / Math.max(questions.length, 1)) * 100}%` }} />
+                    <div className="progress-fill" style={{ width: `${(currentIndex / Math.max(questions.length, 1)) * 100}%` }} />
                   </div>
                 </div>
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-2">
                   <ul className="flex flex-col">
                     {questions.map((q, idx) => {
-                      const ua = userAnswers[idx];
-                      const isCompleted = !!ua;
+                      // Correctness stays on the server until the attempt is finished.
+                      const isCompleted = idx < currentIndex;
                       const isActive = currentIndex === idx;
                       let dotBg = 'var(--border)';
                       let dotColor = 'var(--text-muted)';
                       let DotIcon: any = null;
                       if (isCompleted) {
-                        if (ua.isCorrect) { dotBg = '#DEFFEE'; dotColor = '#0DA06F'; DotIcon = CheckCircle; }
-                        else { dotBg = '#FFE4E6'; dotColor = '#E11D48'; DotIcon = XCircle; }
+                        dotBg = 'var(--primary-tint)'; dotColor = 'var(--primary-deep)'; DotIcon = CheckCircle;
                       } else if (isActive) {
                         dotBg = 'var(--primary)'; dotColor = '#FFFFFF';
                       }
@@ -1413,6 +1056,7 @@ export default function App() {
                   onStart={handleStartExam}
                   isAdmin={!!user?.isAdmin}
                   forceAdminPass={forceAdminPass}
+                  error={error}
                 />
               )}
 
@@ -1478,7 +1122,8 @@ export default function App() {
                           <button
                             key={idx}
                             onClick={() => handleAnswer(idx)}
-                            className="group flex items-center gap-4 px-4 py-4 rounded-xl border transition-colors duration-200 text-start"
+                            disabled={isSubmitting}
+                            className="group flex items-center gap-4 px-4 py-4 rounded-xl border transition-colors duration-200 text-start disabled:opacity-60 disabled:cursor-wait"
                             style={{ background: 'var(--card)', borderColor: 'var(--border-hairline)' }}
                             onMouseEnter={(e) => {
                               e.currentTarget.style.borderColor = 'var(--primary)';
@@ -1513,8 +1158,8 @@ export default function App() {
                           </div>
                           <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--primary-deep)' }}>
                             {isAr
-                              ? 'وضع الإجابة المقالية مفعَّل بسبب رصد سلوك سريع. اشرح فكرتك بدقّة وسيقيّم الذكاء الاصطناعي إجابتك.'
-                              : 'Essay mode is active because rapid-answer patterns were detected. Explain the concept precisely and our AI will evaluate it.'}
+                              ? `سؤال مقالي: اشرح فكرتك بدقّة في ${currentQuestion.essayMinWords} كلمات على الأقل، وسيقيّم الخادم إجابتك.`
+                              : `Essay question: explain the concept precisely in at least ${currentQuestion.essayMinWords} words; the server will grade it.`}
                           </p>
                         </div>
                         <textarea
@@ -1622,7 +1267,7 @@ export default function App() {
                                 </button>
                               </div>
                             )}
-                            <p className="text-caption mt-0.5">{generateSerial()}</p>
+                            <p className="text-caption mt-0.5">{result?.serialNumber ?? ''}</p>
                           </div>
                         </div>
 
@@ -1762,12 +1407,11 @@ export default function App() {
                           <h3 className="text-h4 mb-2" style={{ color: 'var(--text-heading)' }}>
                             {isAr ? 'مراجعة الإجابات' : 'Answer review'}
                           </h3>
-                          {questions.slice(0, userAnswers.length).map((q, i) => {
-                            const ua = userAnswers.find(ans => ans.questionId === q.id);
-                            if (!ua) return null;
-                            const isCorrect = ua.isCorrect;
+                          {(result?.review ?? []).filter(q => q.answered).map((q, i) => {
+                            const isCorrect = q.isCorrect;
+                            const yourAnswer = q.essay ? (q.essayText ?? '') : (q.selectedOption !== null ? q.options[q.selectedOption] : '');
                             return (
-                              <div key={q.id} className="card card-tight p-5">
+                              <div key={q.index} className="card card-tight p-5">
                                 <div className="flex items-start justify-between gap-3 mb-2">
                                   <p className="text-body-m font-semibold leading-relaxed" style={{ color: 'var(--text-heading)' }}>
                                     {i + 1}. {q.question}
@@ -1779,21 +1423,23 @@ export default function App() {
                                 <div className="space-y-1.5 text-[0.875rem] leading-relaxed">
                                   <div>
                                     <span className="text-caption">{isAr ? 'إجابتك: ' : 'Your answer: '}</span>
-                                    <span style={{ color: isCorrect ? 'var(--text-heading)' : '#E11D48', textDecoration: isCorrect ? 'none' : 'line-through' }}>
-                                      {q.options[ua.selectedOption]}
+                                    <span style={{ color: isCorrect ? 'var(--text-heading)' : '#E11D48', textDecoration: isCorrect || q.essay ? 'none' : 'line-through' }}>
+                                      {yourAnswer}
                                     </span>
                                   </div>
-                                  {!isCorrect && (
+                                  {(!isCorrect || q.essay) && (
                                     <div>
                                       <span className="text-caption">{isAr ? 'الإجابة الصحيحة: ' : 'Correct: '}</span>
                                       <span style={{ color: 'var(--text-heading)', fontWeight: 500 }}>{q.options[q.correctAnswer]}</span>
                                     </div>
                                   )}
                                 </div>
-                                <div className="mt-3 px-3 py-2 rounded-lg text-[0.8125rem] leading-relaxed" style={{ background: 'var(--bg)', color: 'var(--text-dim)' }}>
-                                  <span className="text-label block mb-0.5">{isAr ? 'التفسير' : 'Explanation'}</span>
-                                  {q.explanation}
-                                </div>
+                                {q.explanation && (
+                                  <div className="mt-3 px-3 py-2 rounded-lg text-[0.8125rem] leading-relaxed" style={{ background: 'var(--bg)', color: 'var(--text-dim)' }}>
+                                    <span className="text-label block mb-0.5">{isAr ? 'التفسير' : 'Explanation'}</span>
+                                    {q.explanation}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -1904,7 +1550,7 @@ export default function App() {
           onClose={() => setShowSegmentedCourse(false)}
           onStartExam={() => {
             setShowSegmentedCourse(false);
-            handleStartExam();
+            handleRegistrationSubmit();
           }}
         />
       )}
@@ -1949,47 +1595,44 @@ const CameraCheck = ({ lang, onVerified }: { lang: 'ar' | 'en', onVerified: (pho
 
   const capture = async () => {
     if (!videoRef.current) return;
+    // Identity snapshot is kept small (320px wide) before it is stored with the result.
     const canvas = document.createElement('canvas');
-    canvas.width = videoRef.current.videoWidth;
-    canvas.height = videoRef.current.videoHeight;
-    canvas.getContext('2d')?.drawImage(videoRef.current, 0, 0);
-    const dataUrl = canvas.toDataURL('image/jpeg');
+    const vw = videoRef.current.videoWidth || 640;
+    const vh = videoRef.current.videoHeight || 480;
+    canvas.width = Math.min(320, vw);
+    canvas.height = Math.round(canvas.width * vh / vw);
+    canvas.getContext('2d')?.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
     setPhoto(dataUrl);
     
     // Stop stream immediately to save resources
     if (stream) stream.getTracks().forEach(t => t.stop());
     
-    // Verify it's a real person using Gemini
+    // Local sanity check only (no image leaves the device here): reject a
+    // black/blank frame. Face presence + liveness run on-device in phase 3.
     setIsVerifying(true);
     setError('');
-    
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const base64Data = dataUrl.split(',')[1];
-      
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: {
-          parts: [
-            { text: "Analyze this image. Is it a real, live human person facing the camera? Look out for photos of photos, screens, drawings, or other illusions. If it's a real person, your response MUST be exactly 'VERIFIED'. If it is not a real person facing the camera, provide a brief (1 sentence) explanation of why (e.g. 'It appears to be a picture on a screen' or 'No human face detected')." },
-            { inlineData: { data: base64Data, mimeType: 'image/jpeg' } }
-          ]
+      const probe = document.createElement('canvas');
+      probe.width = 32; probe.height = 24;
+      const pctx = probe.getContext('2d');
+      pctx?.drawImage(canvas, 0, 0, 32, 24);
+      const px = pctx?.getImageData(0, 0, 32, 24).data;
+      if (px) {
+        let sum = 0, sumSq = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const y = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          sum += y; sumSq += y * y;
         }
-      });
-      
-      const resultText = response.text?.trim() || "";
-      if (resultText === "VERIFIED") {
-        // all good
-      } else {
-        setError(lang === 'ar' 
-          ? `يرجى ضبط وضعك وتوجيه وجهك للكاميرا الحية. (${resultText})` 
-          : `Please adjust your position and face the live camera. (${resultText})`
-        );
+        const n = px.length / 4;
+        const mean = sum / n;
+        const sd = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+        if (mean < 12 || sd < 4) {
+          setError(lang === 'ar'
+            ? 'الصورة مظلمة أو فارغة. تأكّد من إضاءة وجهك وأن الكاميرا غير مغطاة.'
+            : 'The image is dark or blank. Light your face and make sure the camera is not covered.');
+        }
       }
-    } catch (e: any) {
-      console.error("Verification error:", e);
-      // Fallback if AI fails: don't block them entirely, but warn
-      console.warn("AI verification failed, allowing proceed.");
     } finally {
       setIsVerifying(false);
     }
@@ -2031,7 +1674,7 @@ const CameraCheck = ({ lang, onVerified }: { lang: 'ar' | 'en', onVerified: (pho
           {isVerifying && (
             <div className="flex items-center gap-2 text-[0.875rem]" style={{ color: 'var(--primary-deep)' }}>
               <Loader2 className="w-4 h-4 animate-spin" />
-              {isAr ? 'يجري التحقّق من الصورة...' : 'Verifying with AI...'}
+              {isAr ? 'يجري التحقّق من الصورة...' : 'Checking the image...'}
             </div>
           )}
           <div className="flex gap-2">
@@ -2073,7 +1716,7 @@ const CameraCheck = ({ lang, onVerified }: { lang: 'ar' | 'en', onVerified: (pho
   );
 };
 
-const OrientationScreen = ({ lang, isLoading, agreedToRules, setAgreedToRules, onStart, isAdmin, forceAdminPass }: { lang: 'ar'|'en', isLoading: boolean, agreedToRules: boolean, setAgreedToRules: (a:boolean)=>void, onStart: ()=>void, isAdmin: boolean, forceAdminPass: ()=>void }) => {
+const OrientationScreen = ({ lang, isLoading, agreedToRules, setAgreedToRules, onStart, isAdmin, forceAdminPass, error }: { lang: 'ar'|'en', isLoading: boolean, agreedToRules: boolean, setAgreedToRules: (a:boolean)=>void, onStart: ()=>void, isAdmin: boolean, forceAdminPass: ()=>void, error?: string | null }) => {
   const isAr = lang === 'ar';
   const rules = [
     isAr
@@ -2179,8 +1822,14 @@ const OrientationScreen = ({ lang, isLoading, agreedToRules, setAgreedToRules, o
       {isLoading && (
         <p className="text-[0.75rem] text-center mt-3" style={{ color: 'var(--text-muted)' }}>
           {isAr
-            ? 'يولّد Gemini مجموعة فريدة من الأسئلة لجلستك.'
-            : 'Gemini is composing a unique question set for this session.'}
+            ? 'يُجهِّز الخادم مجموعة أسئلة خاصة بجلستك، وقد يستغرق ذلك دقيقة.'
+            : 'The server is preparing a question set for this session; this can take a minute.'}
+        </p>
+      )}
+
+      {error && !isLoading && (
+        <p className="text-[0.8125rem] text-center mt-3" style={{ color: '#9F1239' }} role="alert">
+          {error}
         </p>
       )}
 

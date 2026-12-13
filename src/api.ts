@@ -12,6 +12,8 @@ export interface SessionUser {
   isAdmin: boolean;
 }
 
+export interface ApiError extends Error { status?: number; data?: any }
+
 function authHeaders(): Record<string, string> {
   const t = getStoredToken();
   return t ? { Authorization: `Bearer ${t}` } : {};
@@ -37,7 +39,10 @@ async function jsonFetch<T>(input: string, init?: RequestInit): Promise<T> {
   try { data = text ? JSON.parse(text) : undefined; } catch { /* not JSON */ }
   if (!res.ok) {
     const msg = data?.error || text || res.statusText;
-    throw new Error(`API ${res.status}: ${msg}`);
+    const err = new Error(`API ${res.status}: ${msg}`) as ApiError;
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data as T;
 }
@@ -266,3 +271,84 @@ export function beaconProgress(payload: {
 export interface TranscriptSentence { start: number; end: number; text: string; }
 export const fetchTranscript = (slug: string): Promise<{ sentences: TranscriptSentence[] }> =>
   jsonFetch(`/api/transcript/${encodeURIComponent(slug)}`);
+
+// ----- Exam attempts (server-graded) -------------------------------
+// The server holds the answer key and grades every answer; the browser only
+// receives questions without answers until the attempt is finished.
+export type QuestionType = 'multiple-choice' | 'scenario' | 'evm' | 'visual' | 'management';
+export interface ExamQuestion {
+  index: number;
+  id: number;
+  type: QuestionType;
+  category: string;
+  question: string;
+  options: string[];
+  essay: boolean;
+  essayMinWords: number;
+}
+export interface StartedAttempt {
+  attemptId: number;
+  deadlineAt: string;
+  serverNow: string;
+  durationSec: number;
+  questionSource: 'ai' | 'bank' | 'mixed';
+  questions: ExamQuestion[];
+}
+export interface AnswerResult {
+  status: 'in_progress' | 'completed' | 'terminated';
+  nextIndex: number;
+  finished: boolean;
+  expired?: boolean;
+  integrityScore?: number;
+  terminationReason?: string;
+  terminationMessage?: string;
+}
+export interface ReviewItem {
+  index: number;
+  category: string;
+  question: string;
+  options: string[];
+  correctAnswer: number;
+  explanation: string;
+  essay: boolean;
+  selectedOption: number | null;
+  essayText: string | null;
+  isCorrect: boolean;
+  answered: boolean;
+}
+export interface AttemptResult {
+  attemptId: number;
+  status: 'completed' | 'terminated';
+  score: number;
+  integrityScore: number;
+  passed: boolean;
+  assessmentId: number | null;
+  serialNumber: string | null;
+  terminationReason: string | null;
+  terminationMessage: string | null;
+  total: number;
+  review: ReviewItem[];
+}
+export interface IntegrityEvent { type: string; ts?: number; detail?: Record<string, unknown> }
+
+export const startAttempt = (b: { lang: 'ar' | 'en'; userName?: string; userPhoto?: string | null }) =>
+  jsonFetch<StartedAttempt>('/api/attempts', { method: 'POST', body: JSON.stringify(b) });
+
+export const answerAttempt = (id: number, b: { index: number; selectedOption?: number; essayText?: string; clientTimeSpentMs?: number }) =>
+  jsonFetch<AnswerResult>(`/api/attempts/${id}/answer`, { method: 'POST', body: JSON.stringify(b) });
+
+export const sendAttemptEvents = (id: number, events: IntegrityEvent[]) =>
+  jsonFetch<{ integrityScore: number }>(`/api/attempts/${id}/events`, { method: 'POST', body: JSON.stringify({ events }) });
+
+export const finishAttempt = (id: number) =>
+  jsonFetch<AttemptResult>(`/api/attempts/${id}/finish`, { method: 'POST', body: '{}' });
+
+export const terminateAttempt = (id: number, reason: string, detail?: string) =>
+  jsonFetch<AttemptResult>(`/api/attempts/${id}/terminate`, { method: 'POST', body: JSON.stringify({ reason, detail }) });
+
+export const adminPassAttempt = (id: number) =>
+  jsonFetch<AttemptResult>(`/api/attempts/${id}/admin-pass`, { method: 'POST', body: '{}' });
+
+// ----- AI (server-side gateway) -------------------------------------
+export const fetchDeepDive = (b: { chapterTitle: string; chapterSummary: string; lang: 'ar' | 'en' }) =>
+  jsonFetch<{ text: string }>('/api/ai/deep-dive', { method: 'POST', body: JSON.stringify(b) });

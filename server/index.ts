@@ -12,19 +12,28 @@ import { segmentedCoursesRouter } from "./routes/segmented-courses.js";
 import { progressRouter } from "./routes/progress.js";
 import { transcriptRouter } from "./routes/transcript.js";
 import { sendEmailRouter } from "./routes/send-email.js";
+import { attemptsRouter } from "./routes/attempts.js";
+import { aiRouter } from "./routes/ai.js";
+import { makeAiClient, type AiClient } from "./ai.js";
 import { storage } from "./storage.js";
 
 export interface BuildAppOpts {
   poolOverride?: Pool;
   publicBaseUrl?: string;
+  ai?: AiClient;
+  questionSource?: 'ai' | 'bank';
+  now?: () => number;
 }
 
 export function buildApp(opts: BuildAppOpts = {}): Express {
   const pool = opts.poolOverride ?? new Pool({ connectionString: process.env.DATABASE_URL });
   const db = makeDb(() => pool);
   const publicBaseUrl = opts.publicBaseUrl ?? process.env.PUBLIC_BASE_URL ?? "http://localhost:3000";
+  const ai = opts.ai ?? makeAiClient();
+  const questionSource = opts.questionSource ?? (process.env.EXAM_QUESTION_SOURCE === 'bank' ? 'bank' : 'ai');
 
   const app = express();
+  app.set("trust proxy", "loopback");
   app.use(express.json({ limit: "10mb" }));
   app.use("/api", healthRouter({ db: pool }));
   app.use(authRouter({ db, publicBaseUrl }));
@@ -37,6 +46,8 @@ export function buildApp(opts: BuildAppOpts = {}): Express {
   app.use(progressRouter({ db }));
   app.use(transcriptRouter({}));
   app.use(sendEmailRouter({}));
+  app.use(attemptsRouter({ db, ai, questionSource, now: opts.now }));
+  app.use(aiRouter({ ai }));
   return app;
 }
 
